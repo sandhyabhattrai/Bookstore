@@ -54,7 +54,11 @@ Bookstore || My Cart
                 <td >Rs {{cart.book.price}}</td>
                 <td>
                   <div class="d-flex flex-wrap gap-2">
+                    {% if cart.book.instock %}
                     <a href="{% url 'user-order' cart.id cart.book.id %}" class="btn btn-success">Order Now</a>
+                    {% else %}
+                    <span class="badge text-bg-secondary align-self-center">Out of stock</span>
+                    {% endif %}
                     <form method="post" action="{% url 'delete-from-cart' cart.id %}" class="d-inline">
                       {% csrf_token %}
                       <button type="submit" class="btn btn-outline-danger" aria-label="Remove {{cart.book.name}} from cart" onclick="return confirm('Remove this book from your cart?');">Remove</button>

@@ -39,7 +39,8 @@ services:
       - .env
     environment:
       DEBUG: ${DEBUG:-0}
-      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      SERVE_MEDIA: ${SERVE_MEDIA:-1}
       POSTGRES_DB: ${POSTGRES_DB:-bookstore}
       POSTGRES_USER: ${POSTGRES_USER:-bookstore}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}

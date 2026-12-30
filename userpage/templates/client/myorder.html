@@ -75,10 +75,14 @@ Bookstore || My Orders
               </td>
               <td>
                 {% if order.payment_method != 'Cash on Delivery' and not order.payment_status %}
+                <form method="post" action="{% url 'check-payment' order.id %}" class="d-inline">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-sm btn-outline-primary">Check payment</button>
+                </form>
                 <form method="post" action="{% url 'cancel-order' order.id %}" class="d-inline">
                   {% csrf_token %}
                   <button type="submit" class="btn btn-sm btn-outline-danger"
-                          onclick="return confirm('Cancel this pending online payment? You can retry from your cart.');">Cancel</button>
+                          onclick="return confirm('Cancel only if no money was deducted. You can retry from your cart.');">Cancel</button>
                 </form>
                 {% else %}
                 <span class="text-muted">—</span>

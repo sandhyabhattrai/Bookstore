@@ -36,6 +36,28 @@ class LocalAuthTests(TestCase):
         resp = self.client.post(reverse('login'), {'username': 'buyer', 'password': 'wrong'})
         self.assertContains(resp, 'Too many failed attempts', status_code=200)
 
+    def test_login_returns_to_the_requested_page(self):
+        resp = self.client.post(
+            reverse('login') + '?next=/cart/', {'username': 'buyer', 'password': 'pw123456'}
+        )
+        self.assertRedirects(resp, '/cart/')
+
+    def test_login_ignores_a_next_address_on_another_site(self):
+        resp = self.client.post(
+            reverse('login') + '?next=https://evil.example/',
+            {'username': 'buyer', 'password': 'pw123456'},
+        )
+        self.assertRedirects(resp, reverse('homepage'))
+
+    def test_login_accepts_whatever_registration_accepted(self):
+        for username, password in [('u' * 120, 'StrongPass123!'), ('spaced', ' Pass word 9! ')]:
+            User.objects.create_user(username, password=password)
+            resp = self.client.post(
+                reverse('login'), {'username': username, 'password': password}
+            )
+            self.assertRedirects(resp, reverse('homepage'))
+            self.client.logout()
+
     def test_register_creates_user(self):
         resp = self.client.post(reverse('register'), {
             'username': 'newbuyer', 'password1': 'StrongPass123!', 'password2': 'StrongPass123!',

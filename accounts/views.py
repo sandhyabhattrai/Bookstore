@@ -2,13 +2,20 @@ from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.forms import UserCreationForm
 from django.shortcuts import redirect, render
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from .forms import LoginForm
 from .security import clear_login_attempts, login_throttled, register_login_attempt
 
 
-def _role_redirect(user):
+def _after_login(request, user):
+    """Go back to the page that asked for sign-in, else to the role's home."""
+    target = request.GET.get('next', '')
+    if url_has_allowed_host_and_scheme(
+        target, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return redirect(target)
     if user.is_staff:
         return redirect('admin-dashboard')
     return redirect('homepage')
@@ -43,7 +50,7 @@ def login_user(request):
                 if user is not None:
                     clear_login_attempts(throttle_key)
                     login(request, user)
-                    return _role_redirect(user)
+                    return _after_login(request, user)
                 register_login_attempt(throttle_key)
                 messages.add_message(request, messages.ERROR, "Invalid username or password")
     else:

@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The "without Docker" setup, on the systems a teammate is likely to use.
+  local:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py migrate
+      - run: python manage.py demo_data
+      - run: python manage.py test
+
+  # The Docker setup: Postgres, Redis and the web app, as in the README.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cp .env.example .env
+      - run: docker compose up -d --build
+      - name: Wait for the site
+        run: curl --retry 30 --retry-delay 2 --retry-all-errors -fsS http://localhost:8000/ > /dev/null
+      - run: docker compose exec -T web python manage.py demo_data
+      - name: Home page and a book cover load
+        run: |
+          page=$(curl -fsS http://localhost:8000/)
+          echo "$page" | grep -q "Muna Madan"
+          cover=$(echo "$page" | grep -o '/media/books/[^"]*' | head -1)
+          curl -fsS "http://localhost:8000$cover" > /dev/null
+      - run: docker compose exec -T web python manage.py test
+      - name: Covers and styles still load with debug off
+        run: |
+          DEBUG=0 docker compose up -d web
+          curl --retry 30 --retry-delay 2 --retry-all-errors -fsS http://localhost:8000/ > /dev/null
+          cover=$(curl -fsS http://localhost:8000/ | grep -o '/media/books/[^"]*' | head -1)
+          curl -fsS "http://localhost:8000$cover" > /dev/null
+          curl -fsS http://localhost:8000/static/admin/css/base.css > /dev/null
+      - if: failure()
+        run: docker compose logs

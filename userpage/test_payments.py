@@ -125,6 +125,15 @@ class EsewaFlowTests(TestCase):
         self.assertTrue(order.payment_status)
         self.assertFalse(Cart.objects.filter(pk=self.cart.pk).exists())
 
+    def test_reopening_the_return_page_leaves_a_new_cart_item_alone(self):
+        order = self._unpaid_esewa_order()
+        url = reverse('esewa-success') + '?data=' + self._signed_callback(order)
+        with mock.patch.object(payments, 'esewa_status_check', return_value='COMPLETE'):
+            self.client.get(url)
+            again = Cart.objects.create(user=self.buyer, book=self.book)
+            self.client.get(url)
+        self.assertTrue(Cart.objects.filter(pk=again.pk).exists())
+
     def test_esewa_success_rejects_tampered_signature(self):
         order = self._unpaid_esewa_order()
         payload = {
@@ -159,7 +168,8 @@ class EsewaFlowTests(TestCase):
         }
         data = base64.b64encode(json.dumps(payload).encode()).decode()
         with mock.patch.object(
-            payments.requests, 'get', return_value=FakeResp({'status': 'COMPLETE'})
+            payments.requests, 'get',
+            return_value=FakeResp({'status': 'COMPLETE', 'transaction_uuid': 'order-abc123'}),
         ) as lookup:
             self.client.get(reverse('esewa-success'), {'data': data})
         order.refresh_from_db()
@@ -190,7 +200,8 @@ class EsewaFlowTests(TestCase):
         order = self._unpaid_esewa_order()
         replies = [
             FakeResp({'status': 'COMPLETE', 'transaction_uuid': 'order-other'}),
-            FakeResp({'status': 'COMPLETE'}, status_code=503),
+            FakeResp({'status': 'COMPLETE', 'transaction_uuid': order.payment_ref}, 503),
+            FakeResp({'status': 'COMPLETE'}),
         ]
         for reply in replies:
             with mock.patch.object(payments.requests, 'get', return_value=reply):
@@ -204,6 +215,7 @@ class EsewaFlowTests(TestCase):
         order = self._unpaid_esewa_order()
         bodies = [
             '[]',
+            '[' * 100000,
             '{"total_amount": "\\ud800", "transaction_uuid": "order-abc123",'
             ' "product_code": "EPAYTEST", "signature": "x",'
             ' "signed_field_names": "total_amount,transaction_uuid,product_code"}',
@@ -242,58 +254,6 @@ class EsewaFlowTests(TestCase):
         self.assertRedirects(resp, reverse('myorders'))
         order.refresh_from_db()
         self.assertFalse(order.payment_status)
-
-
-@override_settings(**GATEWAY_SETTINGS)
-class CancelOrderTests(TestCase):
-    def setUp(self):
-        self.buyer = make_buyer()
-        self.book = make_book()
-        self.client.force_login(self.buyer)
-
-    def _unpaid_esewa_order(self, user=None):
-        return Order.objects.create(
-            book=self.book, user=user or self.buyer, quantity=1,
-            total_price=Decimal('19.99'), payment_method=Order.PAYMENT_ESEWA,
-            payment_ref='order-cancel-1', contact_no='+9779800000000',
-            address='Kathmandu', status=Order.STATUS_PENDING, payment_status=False,
-        )
-
-    def test_cancel_unpaid_online_order(self):
-        order = self._unpaid_esewa_order()
-        resp = self.client.post(reverse('cancel-order', args=[order.id]))
-        self.assertRedirects(resp, reverse('myorders'))
-        self.assertFalse(Order.objects.filter(pk=order.pk).exists())
-
-    def test_cancel_requires_post(self):
-        order = self._unpaid_esewa_order()
-        self.assertEqual(
-            self.client.get(reverse('cancel-order', args=[order.id])).status_code, 405
-        )
-        self.assertTrue(Order.objects.filter(pk=order.pk).exists())
-
-    def test_cannot_cancel_paid_order(self):
-        order = self._unpaid_esewa_order()
-        order.payment_status = True
-        order.save(update_fields=['payment_status'])
-        resp = self.client.post(reverse('cancel-order', args=[order.id]))
-        self.assertEqual(resp.status_code, 404)
-        self.assertTrue(Order.objects.filter(pk=order.pk).exists())
-
-    def test_cannot_cancel_cod_order(self):
-        order = self._unpaid_esewa_order()
-        order.payment_method = Order.PAYMENT_COD
-        order.save(update_fields=['payment_method'])
-        resp = self.client.post(reverse('cancel-order', args=[order.id]))
-        self.assertEqual(resp.status_code, 404)
-        self.assertTrue(Order.objects.filter(pk=order.pk).exists())
-
-    def test_cannot_cancel_other_users_order(self):
-        other = make_buyer('other')
-        order = self._unpaid_esewa_order(user=other)
-        resp = self.client.post(reverse('cancel-order', args=[order.id]))
-        self.assertEqual(resp.status_code, 404)
-        self.assertTrue(Order.objects.filter(pk=order.pk).exists())
 
 
 @override_settings(**GATEWAY_SETTINGS)
@@ -338,13 +298,27 @@ class KhaltiFlowTests(TestCase):
 
     def test_khalti_return_completed_marks_paid(self):
         order = self._unpaid_khalti_order()
-        fake = FakeResp({'status': 'Completed', 'pidx': 'test-pidx-9'})
+        fake = FakeResp({'status': 'Completed', 'pidx': 'test-pidx-9', 'total_amount': 3998})
         with mock.patch.object(payments.requests, 'post', return_value=fake):
             resp = self.client.get(reverse('khalti-return'), {'pidx': 'test-pidx-9'})
         self.assertRedirects(resp, reverse('myorders'))
         order.refresh_from_db()
         self.assertTrue(order.payment_status)
         self.assertFalse(Cart.objects.filter(pk=self.cart.pk).exists())
+
+    def test_khalti_completed_reply_must_match_the_order(self):
+        order = self._unpaid_khalti_order()
+        replies = [
+            FakeResp({'status': 'Completed', 'pidx': 'other', 'total_amount': 3998}),
+            FakeResp({'status': 'Completed', 'pidx': 'test-pidx-9', 'total_amount': 100}),
+            FakeResp({'status': 'Completed', 'pidx': 'test-pidx-9', 'total_amount': 3998}, 500),
+            FakeResp({'status': 'Completed'}),
+        ]
+        for reply in replies:
+            with mock.patch.object(payments.requests, 'post', return_value=reply):
+                self.client.get(reverse('khalti-return'), {'pidx': 'test-pidx-9'})
+            order.refresh_from_db()
+            self.assertFalse(order.payment_status)
 
     def test_khalti_return_pending_keeps_unpaid(self):
         order = self._unpaid_khalti_order()

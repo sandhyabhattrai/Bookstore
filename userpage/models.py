@@ -34,7 +34,8 @@ class Order(models.Model):
         (STATUS_PENDING, 'Pending'),
         (STATUS_DELIVERED, 'Delivered'),
     )
-    book = models.ForeignKey(Book,on_delete=models.CASCADE)
+    # PROTECT: deleting a sold book must not wipe its orders.
+    book = models.ForeignKey(Book,on_delete=models.PROTECT)
     user = models.ForeignKey(User,on_delete=models.CASCADE)
     quantity = models.IntegerField(default=1)
     total_price = models.DecimalField(max_digits=8, decimal_places=2, null=True)
@@ -46,6 +47,12 @@ class Order(models.Model):
     contact_no = models.CharField(max_length=15)
     address = models.CharField(max_length=100)
     ordered_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def ready_to_deliver(self):
+        """Pending, and either paid online or to be paid at the door."""
+        paid = self.payment_method == self.PAYMENT_COD or self.payment_status
+        return self.status == self.STATUS_PENDING and paid
 
     def __str__(self):
         return f"{self.user.username} - {self.book.name}"

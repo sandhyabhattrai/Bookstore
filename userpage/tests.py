@@ -1,11 +1,13 @@
 import datetime
 from decimal import Decimal
+from unittest import mock
 
 from books.models import Book, Category
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from .forms import OrderForm
 from .models import Cart, Order
 
 
@@ -97,6 +99,28 @@ class OrderTests(TestCase):
         self.assertFalse(order.payment_status)
         self.assertFalse(Cart.objects.filter(pk=self.cart.pk).exists())
 
+    @override_settings(HCAPTCHA_ENABLED=False)
+    def test_a_total_too_large_to_store_is_refused(self):
+        resp = self.client.post(
+            reverse('user-order', args=[self.cart.id, self.book.id]),
+            self._order_data(quantity=10_000_000),
+        )
+        self.assertContains(resp, 'too large')
+        self.assertFalse(Order.objects.exists())
+
+    @override_settings(HCAPTCHA_ENABLED=False)
+    def test_a_second_submit_of_the_same_cart_item_makes_no_order(self):
+        def other_request_wins(form):
+            Cart.objects.filter(pk=self.cart.pk).delete()
+            return real_is_valid(form)
+
+        real_is_valid = OrderForm.is_valid
+        with mock.patch.object(OrderForm, 'is_valid', other_request_wins):
+            self.client.post(
+                reverse('user-order', args=[self.cart.id, self.book.id]), self._order_data()
+            )
+        self.assertFalse(Order.objects.exists())
+
     def test_order_rejects_bad_contact(self):
         resp = self.client.post(
             reverse('user-order', args=[self.cart.id, self.book.id]),
@@ -123,6 +147,61 @@ class OrderTests(TestCase):
         self.assertFalse(Order.objects.exists())
 
 
+class OutOfStockTests(TestCase):
+    def setUp(self):
+        self.buyer, _ = make_users()
+        self.book = make_book()
+        self.book.instock = False
+        self.book.save()
+        self.client.force_login(self.buyer)
+
+    def test_cannot_add_to_cart(self):
+        resp = self.client.post(reverse('add-to-cart', args=[self.book.id]), follow=True)
+        self.assertContains(resp, 'out of stock')
+        self.assertFalse(Cart.objects.exists())
+
+    def test_cannot_order_a_book_that_sold_out_while_in_the_cart(self):
+        cart = Cart.objects.create(user=self.buyer, book=self.book)
+        resp = self.client.post(
+            reverse('user-order', args=[cart.id, self.book.id]),
+            {'quantity': 1, 'address': 'Kathmandu', 'contact_no': '+9779800000000'},
+            follow=True,
+        )
+        self.assertContains(resp, 'out of stock')
+        self.assertFalse(Order.objects.exists())
+
+    def test_cart_marks_the_book_instead_of_offering_to_order(self):
+        cart = Cart.objects.create(user=self.buyer, book=self.book)
+        resp = self.client.get(reverse('cart'))
+        self.assertContains(resp, 'Out of stock')
+        self.assertNotContains(resp, reverse('user-order', args=[cart.id, self.book.id]))
+
+
+class StockRaceTests(TestCase):
+    def setUp(self):
+        self.buyer, _ = make_users()
+        self.book = make_book()
+        self.cart = Cart.objects.create(user=self.buyer, book=self.book)
+        self.client.force_login(self.buyer)
+
+    def test_no_order_when_the_book_sells_out_during_the_captcha_check(self):
+        def sell_out(*args):
+            Book.objects.filter(pk=self.book.pk).update(instock=False)
+            return True
+
+        url = reverse('user-order', args=[self.cart.id, self.book.id])
+        with mock.patch('userpage.views.hcaptcha_enabled', return_value=True), \
+                mock.patch('userpage.views.verify_hcaptcha', side_effect=sell_out):
+            for method in (Order.PAYMENT_COD, Order.PAYMENT_ESEWA):
+                Book.objects.filter(pk=self.book.pk).update(instock=True)
+                resp = self.client.post(url, {
+                    'quantity': 1, 'contact_no': '+9779800000000',
+                    'address': 'Kathmandu', 'payment_method': method,
+                })
+                self.assertRedirects(resp, reverse('cart'))
+        self.assertFalse(Order.objects.exists())
+
+
 class DeliverTests(TestCase):
     def setUp(self):
         self.buyer, self.staff = make_users()
@@ -146,6 +225,16 @@ class DeliverTests(TestCase):
             self.client.get(reverse('mark-as-deliver', args=[self.order.id])).status_code,
             405,
         )
+
+    def test_unpaid_online_order_cannot_be_delivered(self):
+        self.order.payment_method = Order.PAYMENT_ESEWA
+        self.order.save(update_fields=['payment_method'])
+        self.client.force_login(self.staff)
+        url = reverse('mark-as-deliver', args=[self.order.id])
+        self.assertNotContains(self.client.get(reverse('all-orders')), url)
+        self.client.post(url)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_PENDING)
 
     def test_staff_can_deliver(self):
         self.client.force_login(self.staff)

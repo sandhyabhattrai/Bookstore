@@ -1,8 +1,10 @@
+from decimal import Decimal
+
 from django.contrib import messages
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -15,6 +17,9 @@ from books.models import Book
 from . import payments
 from .forms import OrderForm
 from .models import Cart, Order
+
+# The largest amount Order.total_price can store.
+MAX_ORDER_TOTAL = Decimal('999999.99')
 
 
 def homepage(request):
@@ -48,6 +53,9 @@ def add_to_cart(request, book_id):
     user = request.user
     book = get_object_or_404(Book, id=book_id)
 
+    if not book.instock:
+        messages.add_message(request, messages.ERROR, f'{book.name} is out of stock.')
+        return redirect(reverse('bookpage'))
     if Cart.objects.filter(user=user, book=book).exists():
         messages.add_message(request, messages.ERROR, 'This book is already in your cart')
         return redirect(reverse('bookpage'))
@@ -95,14 +103,6 @@ def _order_context(form, book=None, cart=None):
     }
 
 
-def _complete_online_order(order):
-    """Mark a verified online order paid and clear its cart row."""
-    order.payment_status = True
-    order.status = Order.STATUS_PENDING
-    order.save(update_fields=['payment_status', 'status'])
-    Cart.objects.filter(user=order.user, book=order.book).delete()
-
-
 @login_required
 @user_only
 def user_order(request, cart_id, book_id):
@@ -112,6 +112,9 @@ def user_order(request, cart_id, book_id):
     if cart.book_id != book.id:
         messages.add_message(request, messages.ERROR, 'Cart item does not match this book.')
         return redirect(reverse('cart'))
+    if not book.instock:
+        messages.add_message(request, messages.ERROR, f'{book.name} is out of stock.')
+        return redirect(reverse('cart'))
     if request.method == 'POST':
         form = OrderForm(request.POST)
         if hcaptcha_enabled() and not verify_hcaptcha(
@@ -119,6 +122,8 @@ def user_order(request, cart_id, book_id):
         ):
             messages.add_message(request, messages.ERROR, 'Please complete the CAPTCHA.')
             return render(request, 'client/orderform.html', _order_context(form, book=book, cart=cart))
+        if form.is_valid() and form.cleaned_data['quantity'] * book.price > MAX_ORDER_TOTAL:
+            form.add_error('quantity', 'The order total is too large. Order fewer copies.')
         if form.is_valid():
             data = form.cleaned_data
             quantity = data['quantity']
@@ -126,36 +131,33 @@ def user_order(request, cart_id, book_id):
             method = request.POST.get('payment_method', Order.PAYMENT_COD)
             if method not in dict(Order.PAYMENT):
                 method = Order.PAYMENT_COD
-            if method == Order.PAYMENT_COD:
-                Order.objects.create(
+            cod = method == Order.PAYMENT_COD
+            ref = '' if cod else payments.new_payment_ref('order')
+            with transaction.atomic():
+                # Read stock again under a lock: staff may have changed it since.
+                if not Book.objects.select_for_update().filter(pk=book.pk, instock=True).exists():
+                    messages.add_message(request, messages.ERROR, f'{book.name} is out of stock.')
+                    return redirect(reverse('cart'))
+                # Removing the cart row first lets only one of two submits through.
+                if cod and not Cart.objects.filter(pk=cart.pk).delete()[0]:
+                    return redirect(reverse('myorders'))
+                # An online order is created unpaid, before the gateway hand-off,
+                # so its reference is stable.
+                order = Order.objects.create(
                     book=book,
                     user=user,
                     quantity=quantity,
                     total_price=total_price,
-                    payment_method=Order.PAYMENT_COD,
+                    payment_method=method,
+                    payment_ref=ref,
                     contact_no=data['contact_no'],
                     address=data['address'],
                     status=Order.STATUS_PENDING,
                     payment_status=False,
                 )
-                cart.delete()
+            if cod:
                 messages.add_message(request, messages.SUCCESS, 'Order placed successfully')
                 return redirect(reverse('myorders'))
-            # Online (test-mode) flow: create the unpaid order first so the
-            # gateway reference is stable, then hand off to the provider.
-            ref = payments.new_payment_ref('order')
-            order = Order.objects.create(
-                book=book,
-                user=user,
-                quantity=quantity,
-                total_price=total_price,
-                payment_method=method,
-                payment_ref=ref,
-                contact_no=data['contact_no'],
-                address=data['address'],
-                status=Order.STATUS_PENDING,
-                payment_status=False,
-            )
             if method == Order.PAYMENT_ESEWA:
                 success_url = request.build_absolute_uri(reverse('esewa-success'))
                 failure_url = request.build_absolute_uri(reverse('esewa-failure'))
@@ -192,90 +194,6 @@ def user_order(request, cart_id, book_id):
 
 @login_required
 @user_only
-@require_POST
-def cancel_order(request, order_id):
-    """Cancel your own unpaid online order (gateway cancelled, geolocked, etc).
-
-    COD and already-paid orders are not cancellable here — 404 otherwise.
-    The cart row was kept for online orders, so buyers can simply retry.
-    """
-    order = get_object_or_404(
-        Order, id=order_id, user=request.user, payment_status=False,
-        payment_method__in=[Order.PAYMENT_ESEWA, Order.PAYMENT_KHALTI],
-    )
-    order.delete()
-    messages.add_message(request, messages.SUCCESS, 'Pending online payment cancelled.')
-    return redirect(reverse('myorders'))
-
-
-@login_required
-@user_only
-def esewa_success(request):
-    """eSewa redirect target: verify signature + status, then confirm."""
-    payload = payments.esewa_decode_callback(request.GET.get('data', ''))
-    if payload is None:
-        messages.add_message(request, messages.ERROR, 'Invalid payment response from eSewa.')
-        return redirect(reverse('myorders'))
-    order = Order.objects.filter(
-        payment_ref=payload.get('transaction_uuid', ''),
-        payment_method=Order.PAYMENT_ESEWA,
-    ).first()
-    if order is None or order.user_id != request.user.id:
-        messages.add_message(request, messages.ERROR, 'Order not found for this payment.')
-        return redirect(reverse('myorders'))
-    if not payments.esewa_verify_signature(payload):
-        messages.add_message(request, messages.ERROR, 'Payment verification failed (bad signature).')
-        return redirect(reverse('myorders'))
-    # Only eSewa's own answer, for our merchant code and total, marks an order paid.
-    status = payments.esewa_status_check(
-        payments.esewa_config()['merchant_code'], str(order.total_price), order.payment_ref
-    )
-    if status is None:
-        messages.add_message(
-            request, messages.ERROR,
-            'Could not confirm the payment with eSewa. Your order is still unpaid. '
-            'If money was deducted, do not pay again or cancel; contact the store.',
-        )
-        return redirect(reverse('myorders'))
-    if status != 'COMPLETE':
-        messages.add_message(request, messages.ERROR, f'eSewa reports status: {status}.')
-        return redirect(reverse('myorders'))
-    _complete_online_order(order)
-    messages.add_message(request, messages.SUCCESS, 'eSewa payment verified. Order placed successfully.')
-    return redirect(reverse('myorders'))
-
-
-@login_required
-@user_only
-def esewa_failure(request):
-    messages.add_message(request, messages.ERROR, 'eSewa payment failed or was cancelled. Your order is still pending.')
-    return redirect(reverse('myorders'))
-
-
-@login_required
-@user_only
-def khalti_return(request):
-    """Khalti redirect target: look up pidx, confirm only on Completed."""
-    pidx = request.GET.get('pidx', '')
-    if not pidx:
-        messages.add_message(request, messages.ERROR, 'Khalti payment was cancelled.')
-        return redirect(reverse('myorders'))
-    order = Order.objects.filter(
-        payment_ref=pidx, payment_method=Order.PAYMENT_KHALTI
-    ).first()
-    if order is None or order.user_id != request.user.id:
-        messages.add_message(request, messages.ERROR, 'Order not found for this payment.')
-        return redirect(reverse('myorders'))
-    if payments.khalti_lookup(pidx) == 'Completed':
-        _complete_online_order(order)
-        messages.add_message(request, messages.SUCCESS, 'Khalti payment verified. Order placed successfully.')
-    else:
-        messages.add_message(request, messages.ERROR, 'Khalti payment not completed. Your order is still pending.')
-    return redirect(reverse('myorders'))
-
-
-@login_required
-@user_only
 def show_myorder(request):
     orders = Order.objects.select_related('book').filter(user=request.user).order_by('-ordered_at')
     paginator = Paginator(orders, 12)
@@ -289,6 +207,11 @@ def show_myorder(request):
 @require_POST
 def mark_as_deliver(request, order_id):
     order = get_object_or_404(Order, id=order_id)
+    if not order.ready_to_deliver:
+        messages.add_message(
+            request, messages.ERROR, 'Only paid or Cash on Delivery orders can be delivered.'
+        )
+        return redirect(reverse('all-orders'))
     order.status = Order.STATUS_DELIVERED
     order.save(update_fields=['status'])
     messages.add_message(request, messages.SUCCESS, 'Order marked as delivered')
