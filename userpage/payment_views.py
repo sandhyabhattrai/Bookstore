@@ -23,6 +23,10 @@ def _gateway_status(order):
     return status == 'Completed', status
 
 
+# Answers that mean money may still move, so the order has to stay.
+IN_PROGRESS = {'PENDING', 'AMBIGUOUS', 'Pending'}
+
+
 def _unpaid_online_order(request, order_id):
     return get_object_or_404(
         Order, id=order_id, user=request.user, payment_status=False,
@@ -36,7 +40,10 @@ def _complete_online_order(order):
         payment_status=True
     )
     if newly_paid:
-        Cart.objects.filter(user=order.user, book=order.book).delete()
+        # A cart row added after the order is a separate purchase.
+        Cart.objects.filter(
+            user=order.user, book=order.book, created_at__lte=order.ordered_at
+        ).delete()
 
 
 @login_required
@@ -50,7 +57,7 @@ def cancel_order(request, order_id):
     An order the gateway reports as paid is confirmed instead of deleted.
     """
     order = _unpaid_online_order(request, order_id)
-    paid, _ = _gateway_status(order)
+    paid, status = _gateway_status(order)
     if paid:
         _complete_online_order(order)
         messages.add_message(
@@ -58,8 +65,16 @@ def cancel_order(request, order_id):
             'This order was already paid, so it was confirmed instead of cancelled.',
         )
         return redirect(reverse('myorders'))
-    order.delete()
-    messages.add_message(request, messages.SUCCESS, 'Pending online payment cancelled.')
+    if status in IN_PROGRESS:
+        messages.add_message(
+            request, messages.ERROR,
+            f'{order.payment_method} still shows this payment in progress. '
+            'Check it again in a few minutes.',
+        )
+        return redirect(reverse('myorders'))
+    # Conditional, so a payment confirmed while we were asking is never deleted.
+    if Order.objects.filter(pk=order.pk, payment_status=False).delete()[0]:
+        messages.add_message(request, messages.SUCCESS, 'Pending online payment cancelled.')
     return redirect(reverse('myorders'))
 
 

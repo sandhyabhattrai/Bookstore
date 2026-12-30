@@ -8,7 +8,7 @@ from django.urls import reverse
 
 from userpage import payments
 
-from .models import Order
+from .models import Cart, Order
 from .test_payments import GATEWAY_SETTINGS, make_book, make_buyer
 
 
@@ -72,7 +72,33 @@ class CancelOrderTests(TestCase):
         order.save(update_fields=['status'])
         self.client.post(reverse('check-payment', args=[order.id]))
         order.refresh_from_db()
+        self.assertTrue(order.payment_status)
         self.assertEqual(order.status, Order.STATUS_DELIVERED)
+
+    def test_cancel_keeps_an_order_whose_payment_is_in_progress(self):
+        for answer in ('PENDING', 'AMBIGUOUS'):
+            self.status_check.return_value = answer
+            order = self._unpaid_esewa_order()
+            self.client.post(reverse('cancel-order', args=[order.id]))
+            self.assertTrue(Order.objects.filter(pk=order.pk).exists(), answer)
+
+    def test_cancel_does_not_delete_an_order_paid_in_the_meantime(self):
+        order = self._unpaid_esewa_order()
+
+        def paid_while_asking(*args):
+            Order.objects.filter(pk=order.pk).update(payment_status=True)
+            return 'NOT_FOUND'
+
+        self.status_check.side_effect = paid_while_asking
+        self.client.post(reverse('cancel-order', args=[order.id]))
+        self.assertTrue(Order.objects.filter(pk=order.pk).exists())
+
+    def test_late_confirmation_leaves_a_cart_item_added_after_the_order(self):
+        self.status_check.return_value = 'COMPLETE'
+        order = self._unpaid_esewa_order()
+        later = Cart.objects.create(user=self.buyer, book=self.book)
+        self.client.post(reverse('check-payment', args=[order.id]))
+        self.assertTrue(Cart.objects.filter(pk=later.pk).exists())
 
     def test_cancel_requires_post(self):
         order = self._unpaid_esewa_order()
