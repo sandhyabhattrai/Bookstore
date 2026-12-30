@@ -45,11 +45,14 @@ def esewa_config():
 
 def esewa_signature(secret_key, total_amount, transaction_uuid, product_code):
     """HMAC-SHA256 (base64) over total_amount,transaction_uuid,product_code."""
-    message = (
+    return _esewa_sign(secret_key, (
         f'total_amount={total_amount},'
         f'transaction_uuid={transaction_uuid},'
         f'product_code={product_code}'
-    )
+    ))
+
+
+def _esewa_sign(secret_key, message):
     digest = hmac.new(
         secret_key.encode('utf-8'), message.encode('utf-8'), hashlib.sha256
     ).digest()
@@ -89,17 +92,16 @@ def esewa_decode_callback(data_param):
 
 
 def esewa_verify_signature(payload):
-    """Recompute the callback signature; reject tampered amounts."""
+    """Check eSewa's signature over the fields the callback says it signed."""
     try:
-        expected = esewa_signature(
-            esewa_config()['secret_key'],
-            str(payload['total_amount']),
-            payload['transaction_uuid'],
-            payload['product_code'],
-        )
-    except KeyError:
+        names = payload['signed_field_names'].split(',')
+        if not {'total_amount', 'transaction_uuid', 'product_code'} <= set(names):
+            return False
+        message = ','.join(f'{name}={payload[name]}' for name in names)
+        expected = _esewa_sign(esewa_config()['secret_key'], message)
+        return hmac.compare_digest(expected, payload['signature'])
+    except (AttributeError, KeyError, TypeError):
         return False
-    return hmac.compare_digest(expected, payload.get('signature', ''))
 
 
 def esewa_status_check(product_code, total_amount, transaction_uuid):

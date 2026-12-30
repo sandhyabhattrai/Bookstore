@@ -2,6 +2,8 @@
 
 import base64
 import datetime
+import hashlib
+import hmac
 import json
 from decimal import Decimal
 from unittest import mock
@@ -55,6 +57,7 @@ class EsewaHelperTests(TestCase):
         payload = {
             'total_amount': '39.98', 'transaction_uuid': 'order-abc',
             'product_code': 'EPAYTEST', 'signature': sig,
+            'signed_field_names': 'total_amount,transaction_uuid,product_code',
         }
         self.assertTrue(payments.esewa_verify_signature(payload))
         tampered = dict(payload, total_amount='1.00')
@@ -95,6 +98,7 @@ class EsewaFlowTests(TestCase):
             'transaction_uuid': order.payment_ref,
             'total_amount': str(order.total_price),
             'product_code': 'EPAYTEST',
+            'signed_field_names': 'total_amount,transaction_uuid,product_code',
         }
         payload['signature'] = payments.esewa_signature(
             'test-secret', payload['total_amount'],
@@ -126,6 +130,7 @@ class EsewaFlowTests(TestCase):
         payload = {
             'transaction_uuid': order.payment_ref, 'total_amount': '1.00',
             'product_code': 'EPAYTEST', 'signature': 'bogus',
+            'signed_field_names': 'total_amount,transaction_uuid,product_code',
         }
         data = base64.b64encode(json.dumps(payload).encode()).decode()
         with mock.patch.object(payments, 'esewa_status_check', return_value='COMPLETE'):
@@ -133,6 +138,32 @@ class EsewaFlowTests(TestCase):
         self.assertRedirects(resp, reverse('myorders'))
         order.refresh_from_db()
         self.assertFalse(order.payment_status)
+
+    def test_esewa_success_accepts_gateway_signed_response(self):
+        # Shape of an ePay v2 success response: eSewa signs the fields it lists.
+        order = self._unpaid_esewa_order()
+        message = (
+            'transaction_code=000AWEO,status=COMPLETE,total_amount=39.98,'
+            'transaction_uuid=order-abc123,product_code=EPAYTEST,'
+            'signed_field_names=transaction_code,status,total_amount,'
+            'transaction_uuid,product_code,signed_field_names'
+        )
+        payload = {
+            'transaction_code': '000AWEO', 'status': 'COMPLETE', 'total_amount': 39.98,
+            'transaction_uuid': 'order-abc123', 'product_code': 'EPAYTEST',
+            'signed_field_names': 'transaction_code,status,total_amount,'
+                                  'transaction_uuid,product_code,signed_field_names',
+            'signature': base64.b64encode(
+                hmac.new(b'test-secret', message.encode(), hashlib.sha256).digest()
+            ).decode(),
+        }
+        data = base64.b64encode(json.dumps(payload).encode()).decode()
+        with mock.patch.object(
+            payments.requests, 'get', return_value=FakeResp({'status': 'COMPLETE'})
+        ):
+            self.client.get(reverse('esewa-success'), {'data': data})
+        order.refresh_from_db()
+        self.assertTrue(order.payment_status)
 
     def test_esewa_success_stays_unpaid_when_status_check_unreachable(self):
         order = self._unpaid_esewa_order()
