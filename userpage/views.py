@@ -226,10 +226,18 @@ def esewa_success(request):
     if not payments.esewa_verify_signature(payload):
         messages.add_message(request, messages.ERROR, 'Payment verification failed (bad signature).')
         return redirect(reverse('myorders'))
+    # Only eSewa's own answer, for our merchant code and total, marks an order paid.
     status = payments.esewa_status_check(
-        payload['product_code'], str(payload['total_amount']), payload['transaction_uuid']
+        payments.esewa_config()['merchant_code'], str(order.total_price), order.payment_ref
     )
-    if status is not None and status != 'COMPLETE':
+    if status is None:
+        messages.add_message(
+            request, messages.ERROR,
+            'Could not confirm the payment with eSewa. Your order is still unpaid. '
+            'If money was deducted, do not pay again or cancel; contact the store.',
+        )
+        return redirect(reverse('myorders'))
+    if status != 'COMPLETE':
         messages.add_message(request, messages.ERROR, f'eSewa reports status: {status}.')
         return redirect(reverse('myorders'))
     _complete_online_order(order)

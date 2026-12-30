@@ -134,6 +134,17 @@ class EsewaFlowTests(TestCase):
         order.refresh_from_db()
         self.assertFalse(order.payment_status)
 
+    def test_esewa_success_stays_unpaid_when_status_check_unreachable(self):
+        order = self._unpaid_esewa_order()
+        with mock.patch.object(payments.requests, 'get', side_effect=OSError('down')):
+            resp = self.client.get(
+                reverse('esewa-success'), {'data': self._signed_callback(order)}
+            )
+        self.assertRedirects(resp, reverse('myorders'))
+        order.refresh_from_db()
+        self.assertFalse(order.payment_status)
+        self.assertTrue(Cart.objects.filter(pk=self.cart.pk).exists())
+
     def test_esewa_success_rejects_canceled_status(self):
         order = self._unpaid_esewa_order()
         with mock.patch.object(payments, 'esewa_status_check', return_value='CANCELED'):
