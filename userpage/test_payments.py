@@ -250,6 +250,10 @@ class CancelOrderTests(TestCase):
         self.buyer = make_buyer()
         self.book = make_book()
         self.client.force_login(self.buyer)
+        # Never reach the real gateway from tests.
+        patcher = mock.patch.object(payments, 'esewa_status_check', return_value='NOT_FOUND')
+        self.status_check = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _unpaid_esewa_order(self, user=None):
         return Order.objects.create(
@@ -264,6 +268,43 @@ class CancelOrderTests(TestCase):
         resp = self.client.post(reverse('cancel-order', args=[order.id]))
         self.assertRedirects(resp, reverse('myorders'))
         self.assertFalse(Order.objects.filter(pk=order.pk).exists())
+
+    def test_cancel_keeps_an_order_the_gateway_says_is_paid(self):
+        self.status_check.return_value = 'COMPLETE'
+        order = self._unpaid_esewa_order()
+        self.client.post(reverse('cancel-order', args=[order.id]))
+        order.refresh_from_db()
+        self.assertTrue(order.payment_status)
+
+    def test_check_payment_marks_a_completed_order_paid(self):
+        self.status_check.return_value = 'COMPLETE'
+        order = self._unpaid_esewa_order()
+        resp = self.client.post(reverse('check-payment', args=[order.id]))
+        self.assertRedirects(resp, reverse('myorders'))
+        order.refresh_from_db()
+        self.assertTrue(order.payment_status)
+
+    def test_check_payment_leaves_an_unconfirmed_order_unpaid(self):
+        for answer in (None, 'PENDING'):
+            self.status_check.return_value = answer
+            order = self._unpaid_esewa_order()
+            self.client.post(reverse('check-payment', args=[order.id]))
+            order.refresh_from_db()
+            self.assertFalse(order.payment_status)
+
+    def test_check_payment_only_for_your_own_order(self):
+        order = self._unpaid_esewa_order(user=make_buyer('other'))
+        resp = self.client.post(reverse('check-payment', args=[order.id]))
+        self.assertEqual(resp.status_code, 404)
+
+    def test_confirming_payment_does_not_undo_delivery(self):
+        self.status_check.return_value = 'COMPLETE'
+        order = self._unpaid_esewa_order()
+        order.status = Order.STATUS_DELIVERED
+        order.save(update_fields=['status'])
+        self.client.post(reverse('check-payment', args=[order.id]))
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.STATUS_DELIVERED)
 
     def test_cancel_requires_post(self):
         order = self._unpaid_esewa_order()

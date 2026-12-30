@@ -98,11 +98,28 @@ def _order_context(form, book=None, cart=None):
     }
 
 
+def _gateway_status(order):
+    """Ask the gateway about an online order: (paid, status or None if unreachable)."""
+    if order.payment_method == Order.PAYMENT_ESEWA:
+        status = payments.esewa_status_check(
+            payments.esewa_config()['merchant_code'], str(order.total_price), order.payment_ref
+        )
+        return status == 'COMPLETE', status
+    status = payments.khalti_lookup(order.payment_ref)
+    return status == 'Completed', status
+
+
+def _unpaid_online_order(request, order_id):
+    return get_object_or_404(
+        Order, id=order_id, user=request.user, payment_status=False,
+        payment_method__in=[Order.PAYMENT_ESEWA, Order.PAYMENT_KHALTI],
+    )
+
+
 def _complete_online_order(order):
     """Mark a verified online order paid and clear its cart row."""
     order.payment_status = True
-    order.status = Order.STATUS_PENDING
-    order.save(update_fields=['payment_status', 'status'])
+    order.save(update_fields=['payment_status'])
     Cart.objects.filter(user=order.user, book=order.book).delete()
 
 
@@ -204,13 +221,42 @@ def cancel_order(request, order_id):
 
     COD and already-paid orders are not cancellable here — 404 otherwise.
     The cart row was kept for online orders, so buyers can simply retry.
+    An order the gateway reports as paid is confirmed instead of deleted.
     """
-    order = get_object_or_404(
-        Order, id=order_id, user=request.user, payment_status=False,
-        payment_method__in=[Order.PAYMENT_ESEWA, Order.PAYMENT_KHALTI],
-    )
+    order = _unpaid_online_order(request, order_id)
+    paid, _ = _gateway_status(order)
+    if paid:
+        _complete_online_order(order)
+        messages.add_message(
+            request, messages.ERROR,
+            'This order was already paid, so it was confirmed instead of cancelled.',
+        )
+        return redirect(reverse('myorders'))
     order.delete()
     messages.add_message(request, messages.SUCCESS, 'Pending online payment cancelled.')
+    return redirect(reverse('myorders'))
+
+
+@login_required
+@user_only
+@require_POST
+def check_payment(request, order_id):
+    """Ask the gateway again about an online order that was never confirmed."""
+    order = _unpaid_online_order(request, order_id)
+    paid, status = _gateway_status(order)
+    if paid:
+        _complete_online_order(order)
+        messages.add_message(request, messages.SUCCESS, 'Payment confirmed.')
+    elif status is None:
+        messages.add_message(
+            request, messages.ERROR,
+            f'Could not reach {order.payment_method}. Please try again later.',
+        )
+    else:
+        messages.add_message(
+            request, messages.ERROR,
+            f'{order.payment_method} reports status: {status}. The order is still unpaid.',
+        )
     return redirect(reverse('myorders'))
 
 
