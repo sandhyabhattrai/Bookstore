@@ -123,6 +123,36 @@ class OrderTests(TestCase):
         self.assertFalse(Order.objects.exists())
 
 
+class OutOfStockTests(TestCase):
+    def setUp(self):
+        self.buyer, _ = make_users()
+        self.book = make_book()
+        self.book.instock = False
+        self.book.save()
+        self.client.force_login(self.buyer)
+
+    def test_cannot_add_to_cart(self):
+        resp = self.client.post(reverse('add-to-cart', args=[self.book.id]), follow=True)
+        self.assertContains(resp, 'out of stock')
+        self.assertFalse(Cart.objects.exists())
+
+    def test_cannot_order_a_book_that_sold_out_while_in_the_cart(self):
+        cart = Cart.objects.create(user=self.buyer, book=self.book)
+        resp = self.client.post(
+            reverse('user-order', args=[cart.id, self.book.id]),
+            {'quantity': 1, 'address': 'Kathmandu', 'contact_no': '+9779800000000'},
+            follow=True,
+        )
+        self.assertContains(resp, 'out of stock')
+        self.assertFalse(Order.objects.exists())
+
+    def test_cart_marks_the_book_instead_of_offering_to_order(self):
+        cart = Cart.objects.create(user=self.buyer, book=self.book)
+        resp = self.client.get(reverse('cart'))
+        self.assertContains(resp, 'Out of stock')
+        self.assertNotContains(resp, reverse('user-order', args=[cart.id, self.book.id]))
+
+
 class DeliverTests(TestCase):
     def setUp(self):
         self.buyer, self.staff = make_users()

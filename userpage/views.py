@@ -48,6 +48,9 @@ def add_to_cart(request, book_id):
     user = request.user
     book = get_object_or_404(Book, id=book_id)
 
+    if not book.instock:
+        messages.add_message(request, messages.ERROR, f'{book.name} is out of stock.')
+        return redirect(reverse('bookpage'))
     if Cart.objects.filter(user=user, book=book).exists():
         messages.add_message(request, messages.ERROR, 'This book is already in your cart')
         return redirect(reverse('bookpage'))
@@ -111,6 +114,9 @@ def user_order(request, cart_id, book_id):
     cart = get_object_or_404(Cart, id=cart_id, user=user)
     if cart.book_id != book.id:
         messages.add_message(request, messages.ERROR, 'Cart item does not match this book.')
+        return redirect(reverse('cart'))
+    if not book.instock:
+        messages.add_message(request, messages.ERROR, f'{book.name} is out of stock.')
         return redirect(reverse('cart'))
     if request.method == 'POST':
         form = OrderForm(request.POST)
