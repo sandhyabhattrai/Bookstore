@@ -131,39 +131,33 @@ def user_order(request, cart_id, book_id):
             method = request.POST.get('payment_method', Order.PAYMENT_COD)
             if method not in dict(Order.PAYMENT):
                 method = Order.PAYMENT_COD
-            if method == Order.PAYMENT_COD:
+            cod = method == Order.PAYMENT_COD
+            ref = '' if cod else payments.new_payment_ref('order')
+            with transaction.atomic():
+                # Read stock again under a lock: staff may have changed it since.
+                if not Book.objects.select_for_update().filter(pk=book.pk, instock=True).exists():
+                    messages.add_message(request, messages.ERROR, f'{book.name} is out of stock.')
+                    return redirect(reverse('cart'))
                 # Removing the cart row first lets only one of two submits through.
-                with transaction.atomic():
-                    if not Cart.objects.filter(pk=cart.pk).delete()[0]:
-                        return redirect(reverse('myorders'))
-                    Order.objects.create(
-                        book=book,
-                        user=user,
-                        quantity=quantity,
-                        total_price=total_price,
-                        payment_method=Order.PAYMENT_COD,
-                        contact_no=data['contact_no'],
-                        address=data['address'],
-                        status=Order.STATUS_PENDING,
-                        payment_status=False,
-                    )
+                if cod and not Cart.objects.filter(pk=cart.pk).delete()[0]:
+                    return redirect(reverse('myorders'))
+                # An online order is created unpaid, before the gateway hand-off,
+                # so its reference is stable.
+                order = Order.objects.create(
+                    book=book,
+                    user=user,
+                    quantity=quantity,
+                    total_price=total_price,
+                    payment_method=method,
+                    payment_ref=ref,
+                    contact_no=data['contact_no'],
+                    address=data['address'],
+                    status=Order.STATUS_PENDING,
+                    payment_status=False,
+                )
+            if cod:
                 messages.add_message(request, messages.SUCCESS, 'Order placed successfully')
                 return redirect(reverse('myorders'))
-            # Online (test-mode) flow: create the unpaid order first so the
-            # gateway reference is stable, then hand off to the provider.
-            ref = payments.new_payment_ref('order')
-            order = Order.objects.create(
-                book=book,
-                user=user,
-                quantity=quantity,
-                total_price=total_price,
-                payment_method=method,
-                payment_ref=ref,
-                contact_no=data['contact_no'],
-                address=data['address'],
-                status=Order.STATUS_PENDING,
-                payment_status=False,
-            )
             if method == Order.PAYMENT_ESEWA:
                 success_url = request.build_absolute_uri(reverse('esewa-success'))
                 failure_url = request.build_absolute_uri(reverse('esewa-failure'))

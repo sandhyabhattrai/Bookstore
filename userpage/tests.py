@@ -177,6 +177,31 @@ class OutOfStockTests(TestCase):
         self.assertNotContains(resp, reverse('user-order', args=[cart.id, self.book.id]))
 
 
+class StockRaceTests(TestCase):
+    def setUp(self):
+        self.buyer, _ = make_users()
+        self.book = make_book()
+        self.cart = Cart.objects.create(user=self.buyer, book=self.book)
+        self.client.force_login(self.buyer)
+
+    def test_no_order_when_the_book_sells_out_during_the_captcha_check(self):
+        def sell_out(*args):
+            Book.objects.filter(pk=self.book.pk).update(instock=False)
+            return True
+
+        url = reverse('user-order', args=[self.cart.id, self.book.id])
+        with mock.patch('userpage.views.hcaptcha_enabled', return_value=True), \
+                mock.patch('userpage.views.verify_hcaptcha', side_effect=sell_out):
+            for method in (Order.PAYMENT_COD, Order.PAYMENT_ESEWA):
+                Book.objects.filter(pk=self.book.pk).update(instock=True)
+                resp = self.client.post(url, {
+                    'quantity': 1, 'contact_no': '+9779800000000',
+                    'address': 'Kathmandu', 'payment_method': method,
+                })
+                self.assertRedirects(resp, reverse('cart'))
+        self.assertFalse(Order.objects.exists())
+
+
 class DeliverTests(TestCase):
     def setUp(self):
         self.buyer, self.staff = make_users()
