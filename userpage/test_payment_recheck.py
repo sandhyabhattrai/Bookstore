@@ -82,6 +82,12 @@ class CancelOrderTests(TestCase):
             self.client.post(reverse('cancel-order', args=[order.id]))
             self.assertTrue(Order.objects.filter(pk=order.pk).exists(), answer)
 
+    def test_cancel_survives_a_malformed_status(self):
+        self.status_check.return_value = []
+        order = self._unpaid_esewa_order()
+        resp = self.client.post(reverse('cancel-order', args=[order.id]))
+        self.assertRedirects(resp, reverse('myorders'))
+
     def test_cancel_does_not_delete_an_order_paid_in_the_meantime(self):
         order = self._unpaid_esewa_order()
 

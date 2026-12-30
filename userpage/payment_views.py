@@ -24,7 +24,7 @@ def _gateway_status(order):
 
 
 # Answers that mean money may still move, so the order has to stay.
-IN_PROGRESS = {'PENDING', 'AMBIGUOUS', 'Pending'}
+IN_PROGRESS = ('PENDING', 'AMBIGUOUS', 'Pending')  # a tuple: replies may be any type
 
 
 def _unpaid_online_order(request, order_id):
