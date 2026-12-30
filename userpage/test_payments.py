@@ -160,10 +160,60 @@ class EsewaFlowTests(TestCase):
         data = base64.b64encode(json.dumps(payload).encode()).decode()
         with mock.patch.object(
             payments.requests, 'get', return_value=FakeResp({'status': 'COMPLETE'})
-        ):
+        ) as lookup:
             self.client.get(reverse('esewa-success'), {'data': data})
         order.refresh_from_db()
         self.assertTrue(order.payment_status)
+        self.assertEqual(lookup.call_args.kwargs['params'], {
+            'product_code': 'EPAYTEST', 'total_amount': '39.98',
+            'transaction_uuid': 'order-abc123',
+        })
+
+    def test_esewa_success_keeps_amount_text_for_the_signature(self):
+        order = self._unpaid_esewa_order()
+        signature = payments.esewa_signature(
+            'test-secret', '39.90', order.payment_ref, 'EPAYTEST'
+        )
+        body = (
+            '{"total_amount": 39.90, "transaction_uuid": "order-abc123",'
+            ' "product_code": "EPAYTEST",'
+            ' "signed_field_names": "total_amount,transaction_uuid,product_code",'
+            f' "signature": "{signature}"}}'
+        )
+        data = base64.b64encode(body.encode()).decode()
+        with mock.patch.object(payments, 'esewa_status_check', return_value='COMPLETE'):
+            self.client.get(reverse('esewa-success'), {'data': data})
+        order.refresh_from_db()
+        self.assertTrue(order.payment_status)
+
+    def test_esewa_success_ignores_a_reply_that_is_not_about_this_order(self):
+        order = self._unpaid_esewa_order()
+        replies = [
+            FakeResp({'status': 'COMPLETE', 'transaction_uuid': 'order-other'}),
+            FakeResp({'status': 'COMPLETE'}, status_code=503),
+        ]
+        for reply in replies:
+            with mock.patch.object(payments.requests, 'get', return_value=reply):
+                self.client.get(
+                    reverse('esewa-success'), {'data': self._signed_callback(order)}
+                )
+            order.refresh_from_db()
+            self.assertFalse(order.payment_status)
+
+    def test_esewa_success_survives_malformed_callbacks(self):
+        order = self._unpaid_esewa_order()
+        bodies = [
+            '[]',
+            '{"total_amount": "\\ud800", "transaction_uuid": "order-abc123",'
+            ' "product_code": "EPAYTEST", "signature": "x",'
+            ' "signed_field_names": "total_amount,transaction_uuid,product_code"}',
+        ]
+        for body in bodies:
+            data = base64.b64encode(body.encode()).decode()
+            resp = self.client.get(reverse('esewa-success'), {'data': data})
+            self.assertRedirects(resp, reverse('myorders'))
+        order.refresh_from_db()
+        self.assertFalse(order.payment_status)
 
     def test_esewa_success_stays_unpaid_when_status_check_unreachable(self):
         order = self._unpaid_esewa_order()
