@@ -52,9 +52,16 @@ def _book(name, author, price, category_name, color):
     return book
 
 
+def _email(username):
+    """Marks an account as one this command created."""
+    return f'{username}@example.invalid'
+
+
 def _user(username, **extra):
     user = User.objects.filter(username=username).first()
-    return user or User.objects.create_user(username, password=PASSWORD, **extra)
+    return user or User.objects.create_user(
+        username, email=_email(username), password=PASSWORD, **extra
+    )
 
 
 class Command(BaseCommand):
@@ -66,6 +73,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not (settings.DEBUG or options['force']):
             raise CommandError('Demo accounts have public passwords. Use DEBUG=1 or --force.')
+        for name in ('demo_buyer', 'demo_staff'):
+            if User.objects.filter(username=name).exclude(email=_email(name)).exists():
+                raise CommandError(f'{name} is a real account here. Rename it first.')
         books = [_book(*row) for row in BOOKS]
         buyer = _user('demo_buyer')
         _user('demo_staff', is_staff=True)

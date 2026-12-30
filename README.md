@@ -68,7 +68,7 @@ SQLite is used automatically when `POSTGRES_DB` is unset.
 | Key | Purpose | Default |
 |---|---|---|
 | `SECRET_KEY` | Django secret, required when debug is off | built-in key in debug mode only |
-| `DEBUG` | Debug mode | off; `manage.py` turns it on |
+| `DEBUG` | Debug mode | off; `manage.py` turns it on when `SECRET_KEY` is unset |
 | `ALLOWED_HOSTS` | Host names the site answers to | Compose: `localhost,127.0.0.1` |
 | `SERVE_MEDIA` | Let Django serve uploaded covers with debug off (demo only) | Compose: `1` |
 | `POSTGRES_DB/USER/PASSWORD/HOST/PORT` | Postgres (compose sets host `db`) | SQLite when `POSTGRES_DB` unset |

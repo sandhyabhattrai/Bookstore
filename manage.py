@@ -7,8 +7,9 @@ import sys
 def main():
     """Run administrative tasks."""
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'bookstore.settings')
-    # Local development default; gunicorn (wsgi.py) stays with debug off.
-    os.environ.setdefault('DEBUG', '1')
+    # Local development default. A deployment sets SECRET_KEY and keeps debug off.
+    if not os.environ.get('SECRET_KEY'):
+        os.environ.setdefault('DEBUG', '1')
     try:
         from django.core.management import execute_from_command_line
     except ImportError as exc:
