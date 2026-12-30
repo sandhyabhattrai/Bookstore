@@ -87,7 +87,7 @@ def esewa_decode_callback(data_param):
     try:
         # Numbers stay as sent: the signature covers their exact text.
         payload = json.loads(base64.b64decode(data_param).decode('utf-8'), parse_float=str)
-    except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
+    except (ValueError, binascii.Error, UnicodeDecodeError, RecursionError) as exc:
         logger.warning('eSewa callback decode failed: %s', exc)
         return None
     return payload if isinstance(payload, dict) else None
@@ -120,11 +120,14 @@ def esewa_status_check(product_code, total_amount, transaction_uuid):
             timeout=10,
         )
         data = resp.json()
-        if (resp.status_code != 200
-                or data.get('transaction_uuid', transaction_uuid) != transaction_uuid):
+        status = data.get('status')
+        named = data.get('transaction_uuid')
+        # COMPLETE has to name this transaction; other answers may omit it.
+        wrong = named != transaction_uuid and (status == 'COMPLETE' or named is not None)
+        if resp.status_code != 200 or wrong:
             logger.warning('eSewa status check gave no usable answer: %r', data)
             return None
-        return data.get('status')
+        return status
     except Exception as exc:
         logger.warning('eSewa status check failed: %s', exc)
         return None
@@ -181,8 +184,11 @@ def khalti_initiate(amount_paisa, purchase_order_id, purchase_order_name,
     return None, 'Khalti rejected the payment request.'
 
 
-def khalti_lookup(pidx):
-    """Look up a payment → status string ('Completed', ...) or None on error."""
+def khalti_lookup(pidx, amount_paisa):
+    """Look up a payment → status string ('Completed', ...) or None on error.
+
+    'Completed' is only returned when the reply is about this payment and amount.
+    """
     if not khalti_enabled():
         return None
     try:
@@ -190,7 +196,16 @@ def khalti_lookup(pidx):
             khalti_config()['base_url'] + 'epayment/lookup/',
             json={'pidx': pidx}, headers=_khalti_headers(), timeout=10,
         )
-        return resp.json().get('status')
+        data = resp.json()
+        status = data.get('status')
+        if status == 'Completed' and (
+            resp.status_code != 200
+            or data.get('pidx') != pidx
+            or data.get('total_amount') != amount_paisa
+        ):
+            logger.warning('Khalti lookup does not match the order: %r', data)
+            return None
+        return status
     except Exception as exc:
         logger.warning('Khalti lookup transport failure: %s', exc)
         return None

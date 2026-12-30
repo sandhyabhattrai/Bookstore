@@ -19,7 +19,7 @@ def _gateway_status(order):
             payments.esewa_config()['merchant_code'], str(order.total_price), order.payment_ref
         )
         return status == 'COMPLETE', status
-    status = payments.khalti_lookup(order.payment_ref)
+    status = payments.khalti_lookup(order.payment_ref, int(order.total_price * 100))
     return status == 'Completed', status
 
 
@@ -31,10 +31,12 @@ def _unpaid_online_order(request, order_id):
 
 
 def _complete_online_order(order):
-    """Mark a verified online order paid and clear its cart row."""
-    order.payment_status = True
-    order.save(update_fields=['payment_status'])
-    Cart.objects.filter(user=order.user, book=order.book).delete()
+    """Mark a verified online order paid and clear its cart row, once."""
+    newly_paid = Order.objects.filter(pk=order.pk, payment_status=False).update(
+        payment_status=True
+    )
+    if newly_paid:
+        Cart.objects.filter(user=order.user, book=order.book).delete()
 
 
 @login_required
@@ -142,7 +144,7 @@ def khalti_return(request):
     if order is None or order.user_id != request.user.id:
         messages.add_message(request, messages.ERROR, 'Order not found for this payment.')
         return redirect(reverse('myorders'))
-    if payments.khalti_lookup(pidx) == 'Completed':
+    if _gateway_status(order)[0]:
         _complete_online_order(order)
         messages.add_message(request, messages.SUCCESS, 'Khalti payment verified. Order placed successfully.')
     else:
