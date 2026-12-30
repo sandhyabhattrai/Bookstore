@@ -34,7 +34,8 @@ class Order(models.Model):
         (STATUS_PENDING, 'Pending'),
         (STATUS_DELIVERED, 'Delivered'),
     )
-    book = models.ForeignKey(Book,on_delete=models.CASCADE)
+    # PROTECT: deleting a sold book must not wipe its orders.
+    book = models.ForeignKey(Book,on_delete=models.PROTECT)
     user = models.ForeignKey(User,on_delete=models.CASCADE)
     quantity = models.IntegerField(default=1)
     total_price = models.DecimalField(max_digits=8, decimal_places=2, null=True)

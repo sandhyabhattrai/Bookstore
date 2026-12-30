@@ -110,7 +110,14 @@ def post_book(request):
 @require_POST
 def delete_book(request, book_id):
     book = get_object_or_404(Book, pk=book_id)
-    book.delete()
+    try:
+        book.delete()
+    except ProtectedError:
+        messages.add_message(
+            request, messages.ERROR,
+            'Cannot delete a book that has orders. Edit it and untick "Instock" instead.',
+        )
+        return redirect(reverse('get-all-books'))
     messages.add_message(request, messages.SUCCESS, 'Book Deleted Successfully')
     return redirect(reverse('get-all-books'))
 

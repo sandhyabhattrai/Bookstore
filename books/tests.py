@@ -134,6 +134,18 @@ class BookTests(TestCase):
         )
         self.assertTrue(Book.objects.filter(pk=book.pk).exists())
 
+    def test_delete_book_with_orders_keeps_the_order_history(self):
+        book = make_book()
+        buyer = User.objects.create_user('buyer', password='pw123456')
+        Order.objects.create(
+            book=book, user=buyer, quantity=1, total_price=Decimal('19.99'),
+            contact_no='+9779800000000', address='Kathmandu',
+        )
+        resp = self.client.post(reverse('delete-book', args=[book.id]), follow=True)
+        self.assertContains(resp, 'has orders')
+        self.assertEqual(Order.objects.count(), 1)
+        self.assertTrue(Book.objects.filter(pk=book.pk).exists())
+
     def test_delete_book(self):
         book = make_book(category=self.cat)
         resp = self.client.post(reverse('delete-book', args=[book.id]))
