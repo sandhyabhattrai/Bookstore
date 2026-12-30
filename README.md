@@ -6,7 +6,7 @@ An online bookstore built for Nepal — browse books and order with Cash on Deli
 
 - **Shoppers** — browse the catalog, add books to a cart, check out in minutes, and track orders from "Pending" to "Delivered".
 - **Store admins** — manage books and categories, see sales at a glance, and mark orders delivered.
-- **Developers** — a Django codebase with typed frontend flows, Dockerized Postgres/Redis, and 53 automated tests.
+- **Developers** — a Django codebase with typed frontend flows, Dockerized Postgres/Redis, and automated tests run by CI.
 
 ## Feature tour
 
@@ -36,7 +36,8 @@ An online bookstore built for Nepal — browse books and order with Cash on Deli
 | Cache/sessions | Redis via `django-redis`, locmem fallback |
 | Media | Local `media/` or S3 (`USE_S3=1`) |
 | Prod server | Gunicorn + WhiteNoise, `collectstatic` in the Docker build |
-| Tests | Django test suite covering auth, catalog, cart, orders |
+| Tests | Django test suite covering auth, catalog, cart, orders, payments and settings |
+| CI | GitHub Actions: tests on Linux and Windows, plus a Docker Compose smoke test |
 
 ## Quickstart
 
@@ -66,7 +67,10 @@ SQLite is used automatically when `POSTGRES_DB` is unset.
 
 | Key | Purpose | Default |
 |---|---|---|
-| `SECRET_KEY` / `DEBUG` / `ALLOWED_HOSTS` | Django core | dev fallback / `1` / empty |
+| `SECRET_KEY` | Django secret, required when debug is off | built-in key in debug mode only |
+| `DEBUG` | Debug mode | off; `manage.py` turns it on |
+| `ALLOWED_HOSTS` | Host names the site answers to | Compose: `localhost,127.0.0.1` |
+| `SERVE_MEDIA` | Let Django serve uploaded covers with debug off (demo only) | Compose: `1` |
 | `POSTGRES_DB/USER/PASSWORD/HOST/PORT` | Postgres (compose sets host `db`) | SQLite when `POSTGRES_DB` unset |
 | `REDIS_URL` | Redis cache + sessions | locmem |
 | `USE_S3`, `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME`, `AWS_LOCATION` | S3 cover uploads | local `media/` |
@@ -82,6 +86,15 @@ bookstore/   settings (env-driven), urls, wsgi
 Dockerfile   python runtime (pip, collectstatic, gunicorn)
 docker-compose.yml   web + postgres:16-alpine + redis:7-alpine
 ```
+
+## Demo data
+
+```bash
+python manage.py demo_data                              # local
+docker compose exec web python manage.py demo_data      # Docker
+```
+
+Adds eight books, a buyer (`demo_buyer`) and a staff account (`demo_staff`), both with the password `Demo-pass-123`. The passwords are public, so never run it on a real deployment.
 
 ## Testing
 
