@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/5.1/ref/settings/
 from pathlib import Path
 import os
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -20,11 +22,14 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-+6tn_d5kit+*z)mr^kf3_lno+(f3zq7ibw_xc^-0i25m&$dtpk')
+# Debug is off unless asked for. manage.py turns it on for local development.
+DEBUG = os.environ.get('DEBUG', '0') == '1'
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG', '1') == '1'
+SECRET_KEY = os.environ.get('SECRET_KEY', '')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured('Set SECRET_KEY, or DEBUG=1 for local development.')
+    SECRET_KEY = 'django-insecure-local-development-only'
 
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get('ALLOWED_HOSTS', '').split(',') if h.strip()]
 
@@ -159,7 +164,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Asia/Kathmandu'
 
 USE_I18N = True
 
@@ -180,7 +185,7 @@ try:
 except ImportError:
     pass
 
-# Media files (book cover uploads). Required by bookstore/urls.py static().
+# Media files (book cover uploads).
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
@@ -212,7 +217,13 @@ if USE_S3 and AWS_STORAGE_BUCKET_NAME:
         }
     except ImportError:
         # storages not installed — stay on local filesystem storage
-        pass
+        USE_S3 = False
+else:
+    USE_S3 = False
+
+# Django serves uploaded covers itself in debug mode, or when SERVE_MEDIA=1
+# (the Docker demo). A real deployment would use S3 or a web server.
+SERVE_MEDIA = not USE_S3 and (DEBUG or os.environ.get('SERVE_MEDIA', '0') == '1')
 
 
 # hCaptcha bot protection for checkout (https://www.hcaptcha.com).
