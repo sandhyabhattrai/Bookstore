@@ -14,7 +14,7 @@ Bookstore || Pay with eSewa
                     <p class="text-muted">Order for <strong>{{ order.book.name }}</strong> — Rs {{ order.total_price }}.</p>
                     {% if payments_test_mode %}
                     <p><span class="badge text-bg-warning">Test mode</span></p>
-                    <p class="text-muted small">Use eSewa test ID <code>9711111111</code> / password <code>Test@123</code>. No real money moves.</p>
+                    <p class="text-muted small">Use eSewa test ID <code>9806800001</code> / password <code>Nepal@123</code>, token <code>123456</code>. No real money moves.</p>
                     {% endif %}
                     <form id="esewa-form" method="post" action="{{ form_url }}">
                         {% for key, value in fields.items %}
