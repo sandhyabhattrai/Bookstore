@@ -45,11 +45,14 @@ def esewa_config():
 
 def esewa_signature(secret_key, total_amount, transaction_uuid, product_code):
     """HMAC-SHA256 (base64) over total_amount,transaction_uuid,product_code."""
-    message = (
+    return _esewa_sign(secret_key, (
         f'total_amount={total_amount},'
         f'transaction_uuid={transaction_uuid},'
         f'product_code={product_code}'
-    )
+    ))
+
+
+def _esewa_sign(secret_key, message):
     digest = hmac.new(
         secret_key.encode('utf-8'), message.encode('utf-8'), hashlib.sha256
     ).digest()
@@ -82,28 +85,30 @@ def esewa_decode_callback(data_param):
     if not data_param:
         return None
     try:
-        return json.loads(base64.b64decode(data_param).decode('utf-8'))
+        # Numbers stay as sent: the signature covers their exact text.
+        payload = json.loads(base64.b64decode(data_param).decode('utf-8'), parse_float=str)
     except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
         logger.warning('eSewa callback decode failed: %s', exc)
         return None
+    return payload if isinstance(payload, dict) else None
 
 
 def esewa_verify_signature(payload):
-    """Recompute the callback signature; reject tampered amounts."""
+    """Check eSewa's signature over the fields the callback says it signed."""
     try:
-        expected = esewa_signature(
-            esewa_config()['secret_key'],
-            str(payload['total_amount']),
-            payload['transaction_uuid'],
-            payload['product_code'],
-        )
-    except KeyError:
+        names = payload['signed_field_names'].split(',')
+        if not {'total_amount', 'transaction_uuid', 'product_code'} <= set(names):
+            return False
+        message = ','.join(f'{name}={payload[name]}' for name in names)
+        expected = _esewa_sign(esewa_config()['secret_key'], message)
+        return hmac.compare_digest(expected, payload['signature'])
+    except (AttributeError, KeyError, TypeError, ValueError):
         return False
-    return hmac.compare_digest(expected, payload.get('signature', ''))
 
 
 def esewa_status_check(product_code, total_amount, transaction_uuid):
-    """Server-side status lookup. Returns status string, None on transport error."""
+    """Server-side status lookup. Returns the status string, or None when there
+    is no usable answer about this transaction."""
     try:
         resp = requests.get(
             esewa_config()['status_url'],
@@ -114,7 +119,12 @@ def esewa_status_check(product_code, total_amount, transaction_uuid):
             },
             timeout=10,
         )
-        return resp.json().get('status')
+        data = resp.json()
+        if (resp.status_code != 200
+                or data.get('transaction_uuid', transaction_uuid) != transaction_uuid):
+            logger.warning('eSewa status check gave no usable answer: %r', data)
+            return None
+        return data.get('status')
     except Exception as exc:
         logger.warning('eSewa status check failed: %s', exc)
         return None
