@@ -1,11 +1,13 @@
 import datetime
 from decimal import Decimal
+from unittest import mock
 
 from books.models import Book, Category
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from .forms import OrderForm
 from .models import Cart, Order
 
 
@@ -97,6 +99,28 @@ class OrderTests(TestCase):
         self.assertFalse(order.payment_status)
         self.assertFalse(Cart.objects.filter(pk=self.cart.pk).exists())
 
+    @override_settings(HCAPTCHA_ENABLED=False)
+    def test_a_total_too_large_to_store_is_refused(self):
+        resp = self.client.post(
+            reverse('user-order', args=[self.cart.id, self.book.id]),
+            self._order_data(quantity=10_000_000),
+        )
+        self.assertContains(resp, 'too large')
+        self.assertFalse(Order.objects.exists())
+
+    @override_settings(HCAPTCHA_ENABLED=False)
+    def test_a_second_submit_of_the_same_cart_item_makes_no_order(self):
+        def other_request_wins(form):
+            Cart.objects.filter(pk=self.cart.pk).delete()
+            return real_is_valid(form)
+
+        real_is_valid = OrderForm.is_valid
+        with mock.patch.object(OrderForm, 'is_valid', other_request_wins):
+            self.client.post(
+                reverse('user-order', args=[self.cart.id, self.book.id]), self._order_data()
+            )
+        self.assertFalse(Order.objects.exists())
+
     def test_order_rejects_bad_contact(self):
         resp = self.client.post(
             reverse('user-order', args=[self.cart.id, self.book.id]),
@@ -176,6 +200,16 @@ class DeliverTests(TestCase):
             self.client.get(reverse('mark-as-deliver', args=[self.order.id])).status_code,
             405,
         )
+
+    def test_unpaid_online_order_cannot_be_delivered(self):
+        self.order.payment_method = Order.PAYMENT_ESEWA
+        self.order.save(update_fields=['payment_method'])
+        self.client.force_login(self.staff)
+        url = reverse('mark-as-deliver', args=[self.order.id])
+        self.assertNotContains(self.client.get(reverse('all-orders')), url)
+        self.client.post(url)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_PENDING)
 
     def test_staff_can_deliver(self):
         self.client.force_login(self.staff)

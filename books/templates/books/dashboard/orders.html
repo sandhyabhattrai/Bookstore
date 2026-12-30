@@ -51,11 +51,13 @@ Bookstore || All Orders
                 <td>{% if order.payment_method == 'Cash on Delivery' %}<span class="badge text-bg-secondary">COD</span>{% elif order.payment_status %}<span class="badge text-bg-success">Paid</span>{% else %}<span class="badge text-bg-danger">Unpaid</span>{% endif %}</td>
                 <td>{% if order.status == 'Pending...' %}<span class="badge text-bg-warning">Pending</span>{% else %}<span class="badge text-bg-success">Delivered</span>{% endif %}</td>
                 <td>
-                    {% if order.status == 'Pending...' %}
+                    {% if order.ready_to_deliver %}
                     <form method="post" action="{% url 'mark-as-deliver' order.id %}" class="d-inline">
                         {% csrf_token %}
                         <button type="submit" class="btn btn-success btn-sm">Mark as Delivered</button>
                     </form>
+                    {% elif order.status == 'Pending...' %}
+                    <span class="text-muted small">Awaiting payment</span>
                     {% else %}
                     <span class="badge text-bg-success">Delivered</span>
                     {% endif %}

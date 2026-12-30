@@ -1,8 +1,10 @@
+from decimal import Decimal
+
 from django.contrib import messages
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -15,6 +17,9 @@ from books.models import Book
 from . import payments
 from .forms import OrderForm
 from .models import Cart, Order
+
+# The largest amount Order.total_price can store.
+MAX_ORDER_TOTAL = Decimal('999999.99')
 
 
 def homepage(request):
@@ -117,6 +122,8 @@ def user_order(request, cart_id, book_id):
         ):
             messages.add_message(request, messages.ERROR, 'Please complete the CAPTCHA.')
             return render(request, 'client/orderform.html', _order_context(form, book=book, cart=cart))
+        if form.is_valid() and form.cleaned_data['quantity'] * book.price > MAX_ORDER_TOTAL:
+            form.add_error('quantity', 'The order total is too large. Order fewer copies.')
         if form.is_valid():
             data = form.cleaned_data
             quantity = data['quantity']
@@ -125,18 +132,21 @@ def user_order(request, cart_id, book_id):
             if method not in dict(Order.PAYMENT):
                 method = Order.PAYMENT_COD
             if method == Order.PAYMENT_COD:
-                Order.objects.create(
-                    book=book,
-                    user=user,
-                    quantity=quantity,
-                    total_price=total_price,
-                    payment_method=Order.PAYMENT_COD,
-                    contact_no=data['contact_no'],
-                    address=data['address'],
-                    status=Order.STATUS_PENDING,
-                    payment_status=False,
-                )
-                cart.delete()
+                # Removing the cart row first lets only one of two submits through.
+                with transaction.atomic():
+                    if not Cart.objects.filter(pk=cart.pk).delete()[0]:
+                        return redirect(reverse('myorders'))
+                    Order.objects.create(
+                        book=book,
+                        user=user,
+                        quantity=quantity,
+                        total_price=total_price,
+                        payment_method=Order.PAYMENT_COD,
+                        contact_no=data['contact_no'],
+                        address=data['address'],
+                        status=Order.STATUS_PENDING,
+                        payment_status=False,
+                    )
                 messages.add_message(request, messages.SUCCESS, 'Order placed successfully')
                 return redirect(reverse('myorders'))
             # Online (test-mode) flow: create the unpaid order first so the
@@ -203,6 +213,11 @@ def show_myorder(request):
 @require_POST
 def mark_as_deliver(request, order_id):
     order = get_object_or_404(Order, id=order_id)
+    if not order.ready_to_deliver:
+        messages.add_message(
+            request, messages.ERROR, 'Only paid or Cash on Delivery orders can be delivered.'
+        )
+        return redirect(reverse('all-orders'))
     order.status = Order.STATUS_DELIVERED
     order.save(update_fields=['status'])
     messages.add_message(request, messages.SUCCESS, 'Order marked as delivered')
